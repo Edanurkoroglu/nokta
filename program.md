@@ -334,114 +334,129 @@ export const FEATURES = {
 
 ## 7. LLM CONTRACT
 
-The LLM asks structured refinement questions. In CI/testing: MOCK mode. In production: real API.
+The LLM acts as the core orchestration engine (Software 2.0). Instead of hard-coded if/else rules, the system behavior is defined entirely by the prompt schema, few-shot golden examples, and JSON Structured Outputs. The LLM is evaluated not just on its conversational ability, but on its capacity to accurately update the internal state machine.
 
 ### Mock Mode (Default)
 
-When `FEATURES.MOCK_LLM` is `true`, returns deterministic responses. No API calls.
+Mock mode aktifken sistem asla gerçek bir API çağrısı yapmaz. Tüm yanıtlar Section 7.1'de tanımlanan Golden Transcript veri setinden deterministik olarak çekilir. **Network requests are strictly forbidden in mock state.** Bu kural sayesinde CI süreçlerimiz ağ gecikmelerine veya LLM halüsinasyonlarına maruz kalmadan tamamen izole, hızlı ve %100 tekrarlanabilir çalışır.
+
+### Structured Output Format (JSON)
+
+The LLM must **always** return a valid JSON object matching this schema. It does not output raw conversational text. This forces the agent to explicitly reason about state mutations before speaking.
 
 ```typescript
-// src/services/llm.ts
-export async function getNextQuestion(idea: Idea, messages: Message[]): Promise<string> {
-  if (FEATURES.MOCK_LLM) return getMockResponse(idea.maturity, messages.length);
-  return callLiveAPI(idea, messages);
+// src/features/idea/types.ts - Extended for LLM Contract
+export interface LLMResponse {
+  reasoning: string;            // Invisible to user. The LLM's internal thought process.
+  assistant_message: string;    // The actual question asked to the user.
+  extracted_state: Partial<IdeaSpec>; // Any new information extracted from the user's last message.
+  maturity_transition: MaturityStage | null; // Null if no transition, or the specific stage if criteria met.
 }
 ```
 
-### Mock Response Map
+### 7.1 Golden Few-Shot Dataset
 
+Deterministic behavior is achieved by feeding the LLM high-quality transcript examples mapping conversational state to exact JSON mutations. These 3 Golden Transcripts serve as the benchmark for CI evaluations in Mock Mode.
+
+**Transcript 1: "Drone Cargo" (DOT to LINE)**
 ```json
+// User: "drone cargo delivery"
+// Internal State: MaturityStage.DOT, Fields: {}
 {
-  "dot_turn_0": "Interesting spark! What real-world problem does this idea solve? Who faces this problem?",
-  "dot_turn_2": "I see. Who suffers from this problem the most? Can you define your target audience?",
-  "line_turn_4": "Audience is clear. Now let's make your solution concrete — how exactly will you solve this problem?",
-  "line_turn_6": "Solution is taking shape. How will you measure success? What metrics prove your idea works?",
-  "paragraph_turn_8": "Great metrics. What is the key differentiator that sets this idea apart from similar ones?",
-  "paragraph_turn_10": "Your idea is now a complete spec! Can you estimate the effort? (S/M/L/XL)",
-  "fallback": "Can you elaborate on that? More detail will help us refine your idea further."
+  "reasoning": "User provided a raw spark. I need to establish the core problem and audience first.",
+  "assistant_message": "Interesting spark! What real-world problem does this idea solve, and who faces it?",
+  "extracted_state": {},
+  "maturity_transition": null
+}
+
+// User: "Last-mile delivery is too expensive for rural e-commerce customers"
+// Internal State: MaturityStage.DOT, Fields: {}
+{
+  "reasoning": "The user defined both the problem (expensive last-mile) and audience (rural e-commerce). This satisfies the transition to LINE.",
+  "assistant_message": "Got it. Let's make your solution concrete — how exactly will you solve this problem with drones?",
+  "extracted_state": {
+    "problem": "Last-mile delivery is too expensive",
+    "audience": "Rural e-commerce customers"
+  },
+  "maturity_transition": "line"
 }
 ```
 
-### Golden Transcripts
+**Transcript 2: "Student Budget App" (LINE to PARAGRAPH)**
+```json
+// User: "SMS-based micro-reminders for student budgets"
+// Internal State: MaturityStage.LINE, Fields: { "problem": "...", "audience": "..." }
+{
+  "reasoning": "The user defined the solution clearly. Next, I need to know how they will measure success.",
+  "assistant_message": "Simple SMS solution, I like it. How will you measure success? What metrics prove your idea works?",
+  "extracted_state": {
+    "solution": "SMS-based micro-reminders"
+  },
+  "maturity_transition": null
+}
 
-**Transcript 1: "Drone Cargo"**
-```
-User: drone cargo delivery
-Assistant: Interesting spark! What real-world problem does this idea solve?
-User: Last-mile delivery is too expensive, especially in rural areas
-Assistant: Who suffers from this problem the most?
-User: E-commerce customers in rural areas and small logistics companies
-Assistant: Let's make your solution concrete — how will you solve it?
-User: Autonomous drone fleet, sub-5kg packages from central depots, 30-min delivery
-Assistant: How will you measure success?
-User: 60% reduction in cost per delivery, average delivery under 30 minutes
-Assistant: What sets this idea apart from similar ones?
-User: Existing drone companies focus on urban areas, we optimize for rural
-Assistant: Effort estimate?
-User: XL
-→ MaturityStage.PAGE
-```
-
-**Transcript 2: "Student Budget App"**
-```
-User: student budget tracker
-Assistant: What problem does this idea solve?
-User: Students run out of money by end of month
-Assistant: Who suffers from this problem the most?
-User: University students aged 18-25
-Assistant: Let's make your solution concrete.
-User: SMS-based micro-reminders + weekly budget report
-Assistant: How will you measure success?
-User: 70% of users retain more than 10% of their budget by end of month
-Assistant: What sets this apart from similar ones?
-User: Existing apps are too complex; this is as simple as SMS
-Assistant: Effort estimate?
-User: S
-→ MaturityStage.PAGE
+// User: "70% of users retain more than 10% of their budget by end of month"
+// Internal State: MaturityStage.LINE, Fields: { "problem": "...", "audience": "...", "solution": "..." }
+{
+  "reasoning": "Success metrics are clear. Assuming other required fields are met, we can move towards PARAGRAPH.",
+  "assistant_message": "Great metrics. What is the key differentiator that sets this apart from the dozens of existing budgeting apps?",
+  "extracted_state": {
+    "successMetrics": "70% of users retain >10% of budget"
+  },
+  "maturity_transition": "paragraph"
+}
 ```
 
-**Transcript 3: "Academic Plagiarism Detector"**
-```
-User: AI-powered academic plagiarism detection
-Assistant: What problem does this idea solve?
-User: Existing plagiarism tools cannot catch AI-generated text
-Assistant: Who suffers from this problem the most?
-User: University professors and journal editors
-Assistant: Let's make your solution concrete.
-User: Hybrid detection using stylometric analysis + LLM fingerprinting
-Assistant: How will you measure success?
-User: 95%+ accuracy, less than 5% false positive rate
-Assistant: What sets this apart from similar ones?
-User: Turnitin does text matching; we add writing style analysis
-Assistant: Effort estimate?
-User: L
-→ MaturityStage.PAGE
+**Transcript 3: "Academic Plagiarism Detector" (PARAGRAPH to PAGE)**
+```json
+// User: "Turnitin just does text matching; we add writing style analysis"
+// Internal State: MaturityStage.PARAGRAPH, Fields: { "problem": "...", "audience": "...", "solution": "...", "successMetrics": "..." }
+{
+  "reasoning": "The uniqueness is defined. Only effort estimate remains to reach PAGE maturity.",
+  "assistant_message": "Clear differentiator. Your idea is almost a complete spec! Finally, can you estimate the effort? (S/M/L/XL)",
+  "extracted_state": {
+    "uniqueness": "Stylometric analysis vs basic text matching"
+  },
+  "maturity_transition": null
+}
+
+// User: "Probably an L, we need to train a custom model."
+// Internal State: MaturityStage.PARAGRAPH, Fields: { ... }
+{
+  "reasoning": "Effort is estimated as L. All 6 fields are populating. Transitioning to PAGE.",
+  "assistant_message": "Awesome! Your idea has matured into a complete spec. Check out the Spec Card to see the final result.",
+  "extracted_state": {
+    "effortEstimate": "L"
+  },
+  "maturity_transition": "page"
+}
 ```
 
-### Prompt Template (Live Mode)
+### Prompt Template (System Prompt)
 
-```
-You are Nokta, an idea maturation assistant. Ask ONE focused question at a time.
+```text
+You are Nokta, an idea maturation agent. Your goal is to systematically transition ideas from a single word (DOT) into a full spec (PAGE).
+You MUST respond strictly in the defined JSON format. NEVER output markdown blocks wrapping the JSON.
 
-Current maturity: {{maturity}}
-Populated fields: {{populated_fields}}
-Missing fields: {{missing_fields}}
-Turn: {{turn_number}}
+Current Context:
+- Current Maturity: {{maturity}}
+- Populated Fields: {{populated_fields}}
+- Missing Fields: {{missing_fields}}
+- Turn: {{turn_number}}
 
 Rules:
-1. ONE question per response. Never multiple.
-2. Target the next missing spec field.
-3. Be specific. No vague "tell me more."
-4. When all fields populated, congratulate and summarize.
-5. Respond in user's language.
-6. Under 50 words.
+1. Target the missing fields systematically. Ask ONE question at a time.
+2. If the user's previous answer fulfills missing fields, extract them into 'extracted_state'.
+3. If criteria for the next MaturityStage are met, set 'maturity_transition' explicitly to the new stage. Otherwise, set it to null.
+4. Keep 'assistant_message' under 50 words, concise, encouraging and directly related to the missing parameters.
 ```
 
-### Rate Limit & Fallback
-- Timeout: 10s (`FEATURES.LLM_TIMEOUT_MS`)
-- On error: return fallback mock response
-- Max 20 LLM calls per idea per session
-- Exceeded: "Enough iteration for today. Let's continue tomorrow!"
+### Rate Limit & Error Handling
+
+- **Timeout:** 10s (`FEATURES.LLM_TIMEOUT_MS`)
+- **Error Condition:** On malformed JSON output or timeout, the service layer explicitly injects an error state update to retry.
+- **Max limit:** Max 20 LLM calls per idea per session.
+- **Circuit Breaker:** If iterations exceed limit: Return fallback JSON asking the user to resume tomorrow, pausing maturity transition.
 
 ---
 
